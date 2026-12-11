@@ -1,0 +1,763 @@
+<!-- ... existing code ... -->
+    teacherToolbar.classList.add('hidden');
+    teacherToolbar.classList.remove('flex');
+  }
+
+  updateHUD();
+  renderMap();
+}
+
+function goToTitle() {
+  sfx.click();
+  document.getElementById('screen-map').classList.add('hidden');
+  document.getElementById('screen-challenge').classList.add('hidden');
+  document.getElementById('hud-bar').classList.add('hidden');
+  document.getElementById('screen-title').classList.remove('hidden');
+}
+
+function returnToMap() {
+  sfx.click();
+  document.getElementById('screen-challenge').classList.add('hidden');
+  document.getElementById('screen-map').classList.remove('hidden');
+  updateHUD();
+  renderMap();
+}
+
+function toggleSound() {
+  sfx.muted = !sfx.muted;
+  document.getElementById('btn-sound').textContent = sfx.muted ? '🔇' : '🔊';
+  if (!sfx.muted) sfx.click();
+}
+
+function toggleFullscreen() {
+  sfx.click();
+  const el = document.getElementById('game-stage');
+  if (!document.fullscreenElement) {
+    el.requestFullscreen?.().catch(() => {});
+  } else {
+    document.exitFullscreen?.().catch(() => {});
+  }
+}
+
+function toggleUnlockAll() {
+  sfx.coin();
+  state.teacherUnlockAll = !state.teacherUnlockAll;
+  const btn = document.getElementById('btn-unlock-all');
+  btn.textContent = state.teacherUnlockAll ? '🔒 Lock Progression' : '🔓 Unlock All Lands';
+  renderMap();
+  showToast(state.teacherUnlockAll
+    ? "TV Mode: All 5 islands unlocked for free classroom navigation!"
+    : "TV Mode: Standard progression lock restored.");
+}
+
+function updateTeamScore(team, delta) {
+  sfx.click();
+  state.teamScores[team] = Math.max(0, state.teamScores[team] + delta);
+  document.getElementById(`team-${team.toLowerCase()}-score`).textContent = state.teamScores[team];
+}
+
+function isRegionUnlocked(idx) {
+  if (state.mode === 'teacher' && state.teacherUnlockAll) return true;
+  return Boolean(state.unlockedRegions[idx]);
+}
+
+function getRegionCompletedCount(region) {
+  return region.questions.filter(q => state.completedQuestions[q.id]).length;
+}
+
+function updateHUD() {
+  document.getElementById('hud-xp').textContent = `${state.xp} XP`;
+  document.getElementById('hud-coins').textContent = `${state.coins}`;
+  document.getElementById('hud-relic-count').textContent = `${state.earnedRelics.length}`;
+
+  const totalQuestions = REGIONS.reduce((sum, r) => sum + r.questions.length, 0);
+  const completedTotal = Object.keys(state.completedQuestions).filter(k => state.completedQuestions[k]).length;
+  document.getElementById('total-progress-text').textContent = `${completedTotal} / ${totalQuestions}`;
+}
+
+function renderMap() {
+  let activeAvatarCoords = REGIONS[0].mapCoords;
+
+  REGIONS.forEach((region, idx) => {
+    const unlocked = isRegionUnlocked(idx);
+    const doneCount = getRegionCompletedCount(region);
+    const totalCount = region.questions.length;
+    const isComplete = doneCount === totalCount;
+
+    const node = document.getElementById(`node-region-${idx}`);
+    const chestEl = document.getElementById(`chest-${idx}`);
+    const statusEl = document.getElementById(`status-${idx}`);
+
+    if (unlocked) {
+      node.style.opacity = '1';
+      chestEl.textContent = isComplete ? '💎' : '🧰';
+      statusEl.textContent = isComplete ? `Completed (${doneCount}/${totalCount}) ★` : `${doneCount}/${totalCount} Completed`;
+      statusEl.setAttribute('fill', isComplete ? '#fde047' : '#a7f3d0');
+      if (!isComplete) {
+        activeAvatarCoords = region.mapCoords;
+      } else if (idx === REGIONS.length - 1) {
+        activeAvatarCoords = region.mapCoords;
+      }
+    } else {
+      node.style.opacity = '0.62';
+      chestEl.textContent = '🔒';
+      statusEl.textContent = 'Locked — Complete Previous Land';
+      statusEl.setAttribute('fill', '#94a3b8');
+    }
+  });
+
+  const avatar = document.getElementById('explorer-avatar');
+  avatar.setAttribute('transform', `translate(${activeAvatarCoords.x}, ${activeAvatarCoords.y})`);
+}
+
+function selectRegion(regionIdx) {
+  if (!isRegionUnlocked(regionIdx)) {
+    sfx.wrong();
+    showToast(`🔒 ${REGIONS[regionIdx].name} is locked! Complete the previous island first (or enable Unlock All Lands in Teacher TV Mode).`);
+    return;
+  }
+  sfx.click();
+  state.currentRegionIdx = regionIdx;
+  const region = REGIONS[regionIdx];
+  const firstUnfinished = region.questions.findIndex(q => !state.completedQuestions[q.id]);
+  state.currentQuestionIdx = firstUnfinished >= 0 ? firstUnfinished : 0;
+
+  document.getElementById('screen-map').classList.add('hidden');
+  document.getElementById('screen-challenge').classList.remove('hidden');
+  renderChallenge();
+}
+
+/* ============================================================================
+   CHALLENGE RENDERING & INTERACTIVE MECHANICS
+   ============================================================================ */
+function resetQuestionTempState() {
+  state.hintUsedForCurrent = false;
+  state.selectedOption = null;
+  state.selectedBool = null;
+  state.dragPlacements = {};
+  state.matchSelections = { left: null, matchedPairs: {} };
+  state.fillAnswers = {};
+  state.diagramAnswers = {};
+}
+
+function renderChallenge() {
+  resetQuestionTempState();
+  const region = REGIONS[state.currentRegionIdx];
+  const q = region.questions[state.currentQuestionIdx];
+
+  document.getElementById('challenge-region-title').textContent = `${region.icon} ${region.name}`;
+  document.getElementById('challenge-region-subtitle').textContent =
+    `Challenge ${state.currentQuestionIdx + 1} of ${region.questions.length} • ${region.badge}`;
+
+  // Step dots
+  const dotsContainer = document.getElementById('challenge-step-dots');
+  dotsContainer.innerHTML = region.questions.map((item, idx) => {
+    const isCurrent = idx === state.currentQuestionIdx;
+    const isDone = Boolean(state.completedQuestions[item.id]);
+    const colorClass = isCurrent
+      ? 'bg-amber-400 text-slate-950 scale-110 ring-2 ring-white'
+      : isDone
+        ? 'bg-emerald-500 text-white'
+        : 'bg-slate-700 text-slate-300';
+    return `<button onclick="jumpToQuestion(${idx})" class="w-6 h-6 sm:w-7 sm:h-7 rounded-full text-xs font-extrabold flex items-center justify-center transition-all ${colorClass}">${idx + 1}</button>`;
+  }).join('');
+
+  // Teacher Reveal button
+  const revealBtn = document.getElementById('btn-teacher-reveal');
+  if (state.mode === 'teacher') {
+    revealBtn.classList.remove('hidden');
+  } else {
+    revealBtn.classList.add('hidden');
+  }
+
+  // Hide hint & feedback banners
+  document.getElementById('hint-banner').classList.add('hidden');
+  document.getElementById('hint-text').textContent = q.hint;
+  document.getElementById('btn-hint').disabled = false;
+
+  const feedbackBox = document.getElementById('feedback-box');
+  feedbackBox.classList.add('hidden');
+  feedbackBox.className = 'flex-1 text-xs sm:text-sm font-bold rounded-xl px-3.5 py-2 hidden';
+
+  document.getElementById('btn-submit').classList.remove('hidden');
+  document.getElementById('btn-submit').disabled = false;
+  document.getElementById('btn-retry').classList.add('hidden');
+  document.getElementById('btn-next').classList.add('hidden');
+
+  const typeLabels = {
+    mcq: '🎯 Multiple Choice',
+    truefalse: '⚖️ True or False',
+    fill: '✍️ Fill in the Blanks',
+    dragdrop: '📦 Drag & Sort',
+    matching: '🔗 Concept Matching',
+    diagram: '📐 Force Diagram Lab'
+  };
+  document.getElementById('question-type-badge').textContent = typeLabels[q.type] || 'Challenge';
+  document.getElementById('question-marks-badge').textContent = `Curriculum: ${q.marks} • +25 XP • +15 🪙`;
+  document.getElementById('question-prompt').textContent = q.prompt;
+
+  const workspace = document.getElementById('interactive-workspace');
+  workspace.innerHTML = '';
+
+  if (q.type === 'mcq') {
+    renderMCQ(q, workspace);
+  } else if (q.type === 'truefalse') {
+    renderTrueFalse(q, workspace);
+  } else if (q.type === 'fill') {
+    renderFillBlanks(q, workspace);
+  } else if (q.type === 'dragdrop') {
+    renderDragDrop(q, workspace);
+  } else if (q.type === 'matching') {
+    renderMatching(q, workspace);
+  } else if (q.type === 'diagram') {
+    renderDiagramLab(q, workspace);
+  }
+}
+
+function jumpToQuestion(idx) {
+  sfx.click();
+  state.currentQuestionIdx = idx;
+  renderChallenge();
+}
+
+function renderMCQ(q, container) {
+  const grid = document.createElement('div');
+  grid.className = 'grid grid-cols-1 md:grid-cols-2 gap-3';
+  const letters = ['A', 'B', 'C', 'D'];
+
+  q.options.forEach((optText, idx) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mcq-opt w-full text-left p-3.5 rounded-2xl border-2 border-amber-800/25 bg-white hover:bg-amber-50 hover:border-amber-500 transition-all flex items-start gap-3 shadow-sm';
+    btn.innerHTML = `
+      <span class="w-7 h-7 rounded-lg bg-amber-500 text-slate-950 font-adventure font-bold flex items-center justify-center shrink-0">${letters[idx]}</span>
+      <span class="option-text text-sm sm:text-base font-bold text-slate-800 leading-snug">${optText}</span>
+    `;
+    btn.onclick = () => {
+      sfx.click();
+      state.selectedOption = idx;
+      container.querySelectorAll('.mcq-opt').forEach((el, i) => {
+        if (i === idx) {
+          el.classList.add('ring-4', 'ring-amber-400', 'bg-amber-100', 'border-amber-600');
+        } else {
+          el.classList.remove('ring-4', 'ring-amber-400', 'bg-amber-100', 'border-amber-600');
+        }
+      });
+    };
+    grid.appendChild(btn);
+  });
+
+  container.appendChild(grid);
+}
+
+function renderTrueFalse(q, container) {
+  const row = document.createElement('div');
+  row.className = 'grid grid-cols-2 gap-4 max-w-lg mx-auto my-2';
+
+  [
+    { val: true, label: 'TRUE', icon: '✅', bg: 'from-emerald-500 to-teal-600' },
+    { val: false, label: 'FALSE', icon: '❌', bg: 'from-rose-500 to-red-600' }
+  ].forEach(choice => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `tf-btn btn-3d bg-gradient-to-br ${choice.bg} text-white p-5 rounded-2xl font-adventure text-xl flex flex-col items-center justify-center gap-1 border-2 border-white/40`;
+    btn.innerHTML = `<span class="text-3xl">${choice.icon}</span><span>${choice.label}</span>`;
+    btn.onclick = () => {
+      sfx.click();
+      state.selectedBool = choice.val;
+      container.querySelectorAll('.tf-btn').forEach(el => el.classList.remove('ring-4', 'ring-yellow-300', 'scale-105'));
+      btn.classList.add('ring-4', 'ring-yellow-300', 'scale-105');
+    };
+    row.appendChild(btn);
+  });
+
+  container.appendChild(row);
+}
+
+function renderFillBlanks(q, container) {
+  const list = document.createElement('div');
+  list.className = 'space-y-3';
+
+  q.sentences.forEach(s => {
+    const line = document.createElement('div');
+    line.className = 'bg-white/90 border border-amber-700/25 rounded-xl p-3 text-sm sm:text-base font-bold text-slate-800 leading-relaxed flex flex-wrap items-center gap-1.5';
+
+    const spanBefore = document.createElement('span');
+    spanBefore.textContent = s.textBefore;
+
+    const select = document.createElement('select');
+    select.className = 'px-3 py-1.5 rounded-xl border-2 border-amber-500 bg-amber-50 text-slate-900 font-extrabold text-sm focus:outline-none focus:ring-2 focus:ring-amber-400';
+    const defaultOpt = document.createElement('option');
+    defaultOpt.value = '';
+    defaultOpt.textContent = '-- select --';
+    select.appendChild(defaultOpt);
+
+    s.options.forEach(opt => {
+      const o = document.createElement('option');
+      o.value = opt;
+      o.textContent = opt;
+      select.appendChild(o);
+    });
+
+    select.onchange = () => {
+      sfx.click();
+      state.fillAnswers[s.blankId] = select.value;
+    };
+
+    const spanAfter = document.createElement('span');
+    spanAfter.textContent = s.textAfter;
+
+    line.appendChild(spanBefore);
+    line.appendChild(select);
+    line.appendChild(spanAfter);
+    list.appendChild(line);
+  });
+
+  container.appendChild(list);
+}
+
+function renderDragDrop(q, container) {
+  const pool = document.createElement('div');
+  pool.className = 'flex flex-wrap gap-2 p-3 rounded-2xl bg-amber-900/10 border border-dashed border-amber-700/40 mb-4';
+
+  const bucketGrid = document.createElement('div');
+  bucketGrid.className = `grid grid-cols-1 ${q.buckets.length === 3 ? 'md:grid-cols-3' : 'md:grid-cols-2'} gap-3`;
+
+  const bucketElements = {};
+  q.buckets.forEach(b => {
+    const col = document.createElement('div');
+    col.className = 'drop-bucket bg-white/85 border-2 border-amber-700/30 rounded-2xl p-3 min-h-[130px] flex flex-col gap-2';
+    col.dataset.bucketId = b.id;
+
+    const header = document.createElement('div');
+    header.className = 'font-adventure text-sm font-bold text-slate-900 border-b border-amber-300/60 pb-1.5';
+    header.textContent = b.label;
+    col.appendChild(header);
+
+    const dropZone = document.createElement('div');
+    dropZone.className = 'flex flex-col gap-1.5 flex-1';
+    dropZone.dataset.zone = b.id;
+    col.appendChild(dropZone);
+
+    col.addEventListener('dragover', e => {
+      e.preventDefault();
+      col.classList.add('drag-over');
+    });
+    col.addEventListener('dragleave', () => col.classList.remove('drag-over'));
+    col.addEventListener('drop', e => {
+      e.preventDefault();
+      col.classList.remove('drag-over');
+      const itemId = e.dataTransfer.getData('text/plain');
+      if (itemId) {
+        assignDragItem(itemId, b.id, q, pool, bucketElements);
+      }
+    });
+
+    bucketElements[b.id] = dropZone;
+    bucketGrid.appendChild(col);
+  });
+
+  // Allow dropping back into pool
+  pool.addEventListener('dragover', e => e.preventDefault());
+  pool.addEventListener('drop', e => {
+    e.preventDefault();
+    const itemId = e.dataTransfer.getData('text/plain');
+    if (itemId) {
+      assignDragItem(itemId, null, q, pool, bucketElements);
+    }
+  });
+
+  q.items.forEach(item => {
+    const chip = document.createElement('div');
+    chip.id = `chip-${item.id}`;
+    chip.draggable = true;
+    chip.className = 'drag-chip bg-white border-2 border-amber-500 text-slate-900 font-bold text-xs sm:text-sm px-3 py-2 rounded-xl shadow-sm flex items-center justify-between gap-2';
+    chip.textContent = item.text;
+
+    chip.addEventListener('dragstart', e => {
+      e.dataTransfer.setData('text/plain', item.id);
+    });
+
+    // Click/tap cycle fallback for mobile & touch convenience
+    chip.onclick = () => {
+      sfx.click();
+      const currentBucket = state.dragPlacements[item.id];
+      if (!currentBucket) {
+        assignDragItem(item.id, q.buckets[0].id, q, pool, bucketElements);
+      } else {
+        const idx = q.buckets.findIndex(b => b.id === currentBucket);
+        if (idx < q.buckets.length - 1) {
+          assignDragItem(item.id, q.buckets[idx + 1].id, q, pool, bucketElements);
+        } else {
+          assignDragItem(item.id, null, q, pool, bucketElements);
+        }
+      }
+    };
+
+    pool.appendChild(chip);
+  });
+
+  container.appendChild(pool);
+  container.appendChild(bucketGrid);
+}
+
+function assignDragItem(itemId, bucketId, q, pool, bucketElements) {
+  sfx.click();
+  const chip = document.getElementById(`chip-${itemId}`);
+  if (!chip) return;
+
+  if (bucketId) {
+    state.dragPlacements[itemId] = bucketId;
+    bucketElements[bucketId].appendChild(chip);
+  } else {
+    delete state.dragPlacements[itemId];
+    pool.appendChild(chip);
+  }
+}
+
+function renderMatching(q, container) {
+  const wrapper = document.createElement('div');
+  wrapper.className = 'grid grid-cols-1 md:grid-cols-2 gap-4';
+
+  const leftCol = document.createElement('div');
+  leftCol.className = 'space-y-2';
+
+  const rightCol = document.createElement('div');
+  rightCol.className = 'space-y-2';
+
+  // Deterministic shuffle of right-side descriptions
+  const shuffledRight = q.pairs
+    .map((p, idx) => ({ text: p.right, origIdx: idx }))
+    .sort((a, b) => ((a.origIdx * 7 + 3) % 5) - ((b.origIdx * 7 + 3) % 5));
+
+  q.pairs.forEach((pair, idx) => {
+    const lBtn = document.createElement('button');
+    lBtn.type = 'button';
+    lBtn.dataset.leftIdx = idx;
+    lBtn.className = 'match-left w-full text-left p-3 rounded-xl border-2 border-amber-700/30 bg-white hover:bg-amber-50 font-extrabold text-xs sm:text-sm text-slate-900 transition-all';
+    lBtn.textContent = `${idx + 1}. ${pair.left}`;
+    lBtn.onclick = () => {
+      sfx.click();
+      state.matchSelections.left = idx;
+      refreshMatchStyles(wrapper);
+    };
+    leftCol.appendChild(lBtn);
+  });
+
+  shuffledRight.forEach(rObj => {
+    const rBtn = document.createElement('button');
+    rBtn.type = 'button';
+    rBtn.dataset.rightOrigIdx = rObj.origIdx;
+    rBtn.className = 'match-right w-full text-left p-3 rounded-xl border-2 border-indigo-700/25 bg-white hover:bg-indigo-50 font-bold text-xs sm:text-sm text-slate-800 transition-all';
+    rBtn.textContent = rObj.text;
+    rBtn.onclick = () => {
+      sfx.click();
+      const activeLeft = state.matchSelections.left;
+      if (activeLeft === null || activeLeft === undefined) {
+        showToast("Select a prompt on the left first, then tap its matching answer on the right!");
+        return;
+      }
+      // Remove any prior link to this right index
+      Object.keys(state.matchSelections.matchedPairs).forEach(k => {
+        if (state.matchSelections.matchedPairs[k] === rObj.origIdx) {
+          delete state.matchSelections.matchedPairs[k];
+        }
+      });
+      state.matchSelections.matchedPairs[activeLeft] = rObj.origIdx;
+      state.matchSelections.left = null;
+      refreshMatchStyles(wrapper);
+    };
+    rightCol.appendChild(rBtn);
+  });
+
+  wrapper.appendChild(leftCol);
+  wrapper.appendChild(rightCol);
+  container.appendChild(wrapper);
+  refreshMatchStyles(wrapper);
+}
+
+function refreshMatchStyles(wrapper) {
+  const { left, matchedPairs } = state.matchSelections;
+  const pairedRightSet = new Set(Object.values(matchedPairs));
+
+  wrapper.querySelectorAll('.match-left').forEach(btn => {
+    const idx = Number(btn.dataset.leftIdx);
+    btn.classList.remove('ring-4', 'ring-amber-400', 'bg-emerald-100', 'border-emerald-600');
+    if (matchedPairs[idx] !== undefined) {
+      btn.classList.add('bg-emerald-100', 'border-emerald-600');
+    }
+    if (left === idx) {
+      btn.classList.add('ring-4', 'ring-amber-400');
+    }
+  });
+
+  wrapper.querySelectorAll('.match-right').forEach(btn => {
+    const rIdx = Number(btn.dataset.rightOrigIdx);
+    btn.classList.remove('bg-emerald-100', 'border-emerald-600');
+    if (pairedRightSet.has(rIdx)) {
+      btn.classList.add('bg-emerald-100', 'border-emerald-600');
+    }
+  });
+}
+
+function renderDiagramLab(q, container) {
+  const grid = document.createElement('div');
+  grid.className = 'grid grid-cols-1 md:grid-cols-2 gap-3';
+
+  q.slots.forEach(slot => {
+    const card = document.createElement('div');
+    card.className = 'bg-white/90 border-2 border-amber-700/30 rounded-2xl p-3 flex flex-col gap-2';
+
+    const label = document.createElement('div');
+    label.className = 'font-adventure text-sm font-bold text-slate-900';
+    label.textContent = slot.label;
+
+    const select = document.createElement('select');
+    select.className = 'px-3 py-2 rounded-xl border-2 border-amber-500 bg-amber-50 text-slate-900 font-extrabold text-xs sm:text-sm';
+    const def = document.createElement('option');
+    def.value = '';
+    def.textContent = '-- Choose force vector --';
+    select.appendChild(def);
+
+    slot.options.forEach(opt => {
+      const o = document.createElement('option');
+      o.value = opt;
+      o.textContent = opt;
+      select.appendChild(o);
+    });
+
+    select.onchange = () => {
+      sfx.click();
+      state.diagramAnswers[slot.id] = select.value;
+    };
+
+    card.appendChild(label);
+    card.appendChild(select);
+    grid.appendChild(card);
+  });
+
+  container.appendChild(grid);
+}
+
+/* ============================================================================
+   HINTS, ANSWER VALIDATION, TEACHER REVEAL & REWARDS
+   ============================================================================ */
+function useHint() {
+  if (state.hintUsedForCurrent) return;
+  const cost = 10;
+  if (state.mode === 'student') {
+    if (state.coins < cost) {
+      sfx.wrong();
+      showToast("Not enough gold doubloons (10 🪙) for a hint! Answer a challenge to earn more.");
+      return;
+    }
+    state.coins -= cost;
+    updateHUD();
+    saveState();
+  }
+  sfx.coin();
+  state.hintUsedForCurrent = true;
+  document.getElementById('hint-banner').classList.remove('hidden');
+  document.getElementById('btn-hint').disabled = true;
+}
+
+function evaluateQuestion(q) {
+  if (q.type === 'mcq') {
+    if (state.selectedOption === null) return { incomplete: true };
+    return { correct: state.selectedOption === q.answer };
+  }
+  if (q.type === 'truefalse') {
+    if (state.selectedBool === null) return { incomplete: true };
+    return { correct: state.selectedBool === q.correctBool };
+  }
+  if (q.type === 'fill') {
+    for (const s of q.sentences) {
+      if (!state.fillAnswers[s.blankId]) return { incomplete: true };
+    }
+    const allOk = q.sentences.every(s => state.fillAnswers[s.blankId] === s.correct);
+    return { correct: allOk };
+  }
+  if (q.type === 'dragdrop') {
+    if (Object.keys(state.dragPlacements).length < q.items.length) return { incomplete: true };
+    const allOk = q.items.every(item => state.dragPlacements[item.id] === item.bucket);
+    return { correct: allOk };
+  }
+  if (q.type === 'matching') {
+    if (Object.keys(state.matchSelections.matchedPairs).length < q.pairs.length) return { incomplete: true };
+    const allOk = q.pairs.every((_, idx) => state.matchSelections.matchedPairs[idx] === idx);
+    return { correct: allOk };
+  }
+  if (q.type === 'diagram') {
+    for (const slot of q.slots) {
+      if (!state.diagramAnswers[slot.id]) return { incomplete: true };
+    }
+    const allOk = q.slots.every(slot => state.diagramAnswers[slot.id] === slot.correct);
+    return { correct: allOk };
+  }
+  return { correct: false };
+}
+
+function checkCurrentAnswer() {
+  const region = REGIONS[state.currentRegionIdx];
+  const q = region.questions[state.currentQuestionIdx];
+  const result = evaluateQuestion(q);
+
+  if (result.incomplete) {
+    sfx.wrong();
+    showToast("Complete all parts of the challenge before checking your answer!");
+    return;
+  }
+
+  const feedbackBox = document.getElementById('feedback-box');
+  feedbackBox.classList.remove('hidden');
+
+  if (result.correct) {
+    sfx.correct();
+    feedbackBox.className = 'flex-1 text-xs sm:text-sm font-bold rounded-xl px-3.5 py-2 bg-emerald-100 border-2 border-emerald-500 text-emerald-950';
+    feedbackBox.innerHTML = `🎉 <strong>Correct!</strong> ${q.explanation}`;
+
+    if (!state.completedQuestions[q.id]) {
+      state.completedQuestions[q.id] = true;
+      state.xp += 25;
+      state.coins += 15;
+      if (state.mode === 'teacher') {
+        state.teamScores.A += 15;
+        document.getElementById('team-a-score').textContent = state.teamScores.A;
+      }
+      updateHUD();
+      saveState();
+    }
+
+    document.getElementById('btn-submit').classList.add('hidden');
+    document.getElementById('btn-retry').classList.add('hidden');
+    document.getElementById('btn-next').classList.remove('hidden');
+  } else {
+    sfx.wrong();
+    const card = document.getElementById('challenge-card');
+    card.classList.remove('animate-shake');
+    void card.offsetWidth;
+    card.classList.add('animate-shake');
+
+    feedbackBox.className = 'flex-1 text-xs sm:text-sm font-bold rounded-xl px-3.5 py-2 bg-rose-100 border-2 border-rose-500 text-rose-950';
+    feedbackBox.innerHTML = `❌ <strong>Not quite!</strong> ${q.explanation}`;
+    document.getElementById('btn-submit').classList.add('hidden');
+    document.getElementById('btn-retry').classList.remove('hidden');
+  }
+}
+
+function teacherRevealAnswer() {
+  sfx.coin();
+  const region = REGIONS[state.currentRegionIdx];
+  const q = region.questions[state.currentQuestionIdx];
+  const feedbackBox = document.getElementById('feedback-box');
+  feedbackBox.classList.remove('hidden');
+  feedbackBox.className = 'flex-1 text-xs sm:text-sm font-bold rounded-xl px-3.5 py-2 bg-amber-100 border-2 border-amber-500 text-amber-950';
+  feedbackBox.innerHTML = `📺 <strong>Teacher Answer Key:</strong> ${q.explanation}`;
+  document.getElementById('btn-next').classList.remove('hidden');
+}
+
+function retryCurrentQuestion() {
+  sfx.click();
+  renderChallenge();
+}
+
+function nextQuestion() {
+  sfx.click();
+  const region = REGIONS[state.currentRegionIdx];
+  if (state.currentQuestionIdx < region.questions.length - 1) {
+    state.currentQuestionIdx += 1;
+    renderChallenge();
+  } else {
+    completeRegion(region);
+  }
+}
+
+function completeRegion(region) {
+  const allDone = region.questions.every(q => state.completedQuestions[q.id]);
+  let newlyEarnedRelic = false;
+
+  if (allDone && !state.earnedRelics.includes(region.id)) {
+    state.earnedRelics.push(region.id);
+    state.coins += 40;
+    state.xp += 75;
+    newlyEarnedRelic = true;
+  }
+
+  const nextIdx = region.id + 1;
+  let unlockedNext = false;
+  if (allDone && nextIdx < REGIONS.length && !state.unlockedRegions[nextIdx]) {
+    state.unlockedRegions[nextIdx] = true;
+    unlockedNext = true;
+  }
+
+  saveState();
+  updateHUD();
+  sfx.chestOpen();
+
+  document.getElementById('screen-challenge').classList.add('hidden');
+  document.getElementById('screen-map').classList.remove('hidden');
+  renderMap();
+
+  const nextRegion = nextIdx < REGIONS.length ? REGIONS[nextIdx] : null;
+  const modal = document.getElementById('modal-content');
+  modal.innerHTML = `
+    <div class="text-5xl mb-2 animate-glow">${region.relic.icon}</div>
+    <h2 class="font-adventure text-2xl sm:text-3xl text-slate-900 font-bold mb-1">
+      ${allDone ? `${region.name} Conquered!` : `${region.name} Explored!`}
+    </h2>
+    <p class="text-sm font-bold text-indigo-700 mb-3">
+      ${newlyEarnedRelic ? `🏆 Unlocked Relic: ${region.relic.name} • Badge: ${region.badge}` : `Badge: ${region.badge}`}
+    </p>
+    <p class="text-xs sm:text-sm text-slate-700 font-semibold mb-4">${region.relic.desc}</p>
+<!-- ... existing code ... -->
+    <button onclick="closeModal()" class="btn-3d bg-slate-800 hover:bg-slate-700 text-white font-adventure font-bold px-6 py-2.5 rounded-xl text-sm">
+      Close Vault
+    </button>
+  `;
+  document.getElementById('modal-overlay').classList.remove('hidden');
+}
+
+function closeModal() {
+  sfx.click();
+  document.getElementById('modal-overlay').classList.add('hidden');
+}
+
+/* ============================================================================
+   NON-INTRUSIVE TOAST NOTIFICATION & OFFLINE DOWNLOADER
+   ============================================================================ */
+function showToast(msg) {
+  let toast = document.getElementById('game-toast');
+  if (!toast) {
+    toast = document.createElement('div');
+    toast.id = 'game-toast';
+    toast.className = "fixed top-16 left-1/2 -translate-x-1/2 z-50 bg-slate-900/95 text-amber-200 border-2 border-amber-400 px-5 py-2.5 rounded-2xl shadow-2xl font-bold text-xs sm:text-sm text-center max-w-md transition-opacity duration-300";
+    document.getElementById('game-stage').appendChild(toast);
+  }
+  toast.textContent = msg;
+  toast.style.opacity = '1';
+  clearTimeout(toast._timer);
+  toast._timer = setTimeout(() => { toast.style.opacity = '0'; }, 3200);
+}
+
+function downloadOfflineHTML() {
+  sfx.coin();
+  const fullSource = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+  const blob = new Blob([fullSource], { type: 'text/html;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'Quest_For_The_Treasure_Of_Knowledge_Class7F_Module4.html';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  showToast("💾 Class 7F Offline HTML game downloaded! You can open it anytime without internet.");
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+  loadState();
+  updateHUD();
+});
+</script>
+</body>
+</html>
